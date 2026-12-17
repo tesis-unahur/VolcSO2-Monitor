@@ -42,7 +42,7 @@ API_HOST = os.getenv("API_HOST", "0.0.0.0")
 API_PORT = int(os.getenv("API_PORT", 8000))
 
 # Volcanes predefinidos: coordenadas del cráter y altitud (m s.n.m.).
-# La altitud define la ventana de búsqueda del viento (cráter a +2.000 m),
+# La altitud define la ventana de búsqueda del viento (cráter a +5.000 m),
 # por lo que debe estar cargada para que el cálculo sea correcto.
 # Valores de referencia: Global Volcanism Program (Smithsonian) y Wikipedia;
 # verificar con la fuente oficial antes de usarlos en un estudio.
@@ -97,7 +97,7 @@ SO2FC_MAX_PORCENTAJE_SIN_DATO = 40
 # altura del crater hacia arriba (metros). Acota la busqueda al rango
 # fisicamente esperable para una pluma de desgasificacion pasiva y evita
 # que se seleccionen niveles de la corriente en chorro.
-SO2FC_VENTANA_ALTURA_M = 2000
+SO2FC_VENTANA_ALTURA_M = 5000
 
 # Radio máximo de búsqueda (AOI - Area of Interest)
 # Similar al clip(AOI) de Google Earth Engine
