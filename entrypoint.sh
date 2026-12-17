@@ -11,7 +11,7 @@ EOF
   chmod 600 /root/.cdsapirc
   echo "[entrypoint] .cdsapirc creado"
 else
-  echo "[entrypoint] AVISO: CDSAPI_KEY no definida; ERA5 no funcionará"
+  echo "[entrypoint] AVISO: CDSAPI_KEY no definida; el viento ERA5 se leerá solo de ARCO-ERA5 (sin respaldo de CDS)"
 fi
 
 exec "$@"

@@ -105,6 +105,14 @@ SO2FC_VENTANA_ALTURA_M = 5000
 # bloquea el procesamiento en lote indefinidamente.
 ERA5_TIMEOUT_COLA_S = int(os.getenv("ERA5_TIMEOUT_COLA_S", 900))  # 15 min
 
+# Fuente del viento ERA5:
+#   "arco": copia pública de ERA5 en Google Cloud (ARCO-ERA5). Es el mismo
+#           reanálisis que CDS, sin cola ni credenciales. Si falla (por ejemplo,
+#           una fecha que todavía no está publicada) se usa CDS.
+#   "cds":  solo Copernicus CDS (cdsapi).
+ERA5_FUENTE = os.getenv("ERA5_FUENTE", "arco").lower()
+ARCO_ERA5_URL = "gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3"
+
 # Radio máximo de búsqueda (AOI - Area of Interest)
 # Similar al clip(AOI) de Google Earth Engine
 # Debe cubrir al menos 3h de viaje con vientos fuertes (~30 m/s = 324 km)

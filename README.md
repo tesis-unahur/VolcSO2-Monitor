@@ -9,7 +9,7 @@ Sistema automatizado de monitoreo y cuantificación del flujo de dióxido de azu
 Aplicación web que automatiza el flujo completo de estimación de emisiones de SO₂ volcánico:
 
 1. **Descarga de imágenes TROPOMI** desde Google Earth Engine (colección `COPERNICUS/S5P/NRTI/L3_SO2`).
-2. **Descarga de viento** desde ERA5 (Copernicus CDS API, 0,25°, resolución horaria, niveles de presión).
+2. **Descarga de viento** ERA5 (0,25°, resolución horaria, niveles de presión) desde ARCO-ERA5, la copia pública en Google Cloud, con Copernicus CDS como respaldo.
 3. **Cálculo del flujo de SO₂** mediante el método de corte transversal de pluma.
 4. **Visualización** en una interfaz web: mapa, series temporales, tablas y previsualización de las imágenes.
 
@@ -25,7 +25,7 @@ Aplicación web que automatiza el flujo completo de estimación de emisiones de 
 | Proxy inverso | nginx |
 | Contenedores | Docker y Docker Compose |
 | Datos satelitales | Google Earth Engine (`earthengine-api`) |
-| Datos de viento | ERA5 vía Copernicus CDS (`cdsapi`) |
+| Datos de viento | ERA5 vía ARCO-ERA5 en Google Cloud (`zarr`, `gcsfs`) y Copernicus CDS (`cdsapi`) como respaldo |
 | Procesamiento | NumPy, SciPy, pandas, xarray, rasterio, Matplotlib |
 | Análisis exploratorio (opcional) | Jupyter |
 
@@ -144,9 +144,11 @@ Se definen en el archivo `.env` y el `docker-compose.yml` las carga con `env_fil
 
 | Variable | Obligatoria | Descripción |
 |---|---|---|
-| `CDSAPI_URL` | Sí | URL de la API de Copernicus CDS. Valor: `https://cds.climate.copernicus.eu/api` |
-| `CDSAPI_KEY` | Sí | Token personal de Copernicus CDS (ERA5) |
+| `CDSAPI_URL` | No | URL de la API de Copernicus CDS. Valor: `https://cds.climate.copernicus.eu/api` |
+| `CDSAPI_KEY` | No | Token personal de Copernicus CDS. Se usa como respaldo de ARCO-ERA5 o cuando `ERA5_FUENTE=cds` |
 | `EE_PROJECT` | Sí | ID del proyecto de Google Cloud registrado en Earth Engine |
+| `ERA5_FUENTE` | No | `arco` (por defecto): ARCO-ERA5 y, si falla, CDS. `cds`: solo Copernicus CDS |
+| `ERA5_TIMEOUT_COLA_S` | No | Segundos máximos que se espera un pedido en la cola de CDS (por defecto 900). Al superarlo, la imagen queda pendiente |
 
 Cómo se usan:
 
@@ -225,7 +227,11 @@ El sistema espera el archivo en `~/.config/earthengine/credentials`.
 
 ---
 
-## ERA5 (Copernicus CDS)
+## ERA5
+
+Por defecto el viento se lee de **ARCO-ERA5** (`gs://gcp-public-data-arco-era5`), la copia pública de ERA5 que publica Google. Es el mismo reanálisis que sirve Copernicus, con la misma grilla y los mismos niveles de presión, pero se lee directamente: no hay cola de espera ni hacen falta credenciales. Tarda entre 20 segundos y 2 minutos por fecha y hora. Incluye datos hasta unos días antes de la fecha actual.
+
+Si ARCO-ERA5 falla, por ejemplo para una fecha todavía no publicada, el sistema pide el viento a **Copernicus CDS**. Los pedidos a CDS esperan en una cola compartida que, según la carga del servicio, puede tardar horas. Para usar CDS como respaldo:
 
 1. Cree una cuenta en https://cds.climate.copernicus.eu/ y acepte los términos del conjunto de datos *ERA5 hourly data on pressure levels*.
 2. Copie su token personal desde su perfil.
@@ -286,7 +292,7 @@ Detalle completo en la memoria de la tesina (Capítulo IV, sección 4.5).
 | Dato | Fuente | Detalle |
 |---|---|---|
 | SO₂ | Google Earth Engine, `COPERNICUS/S5P/NRTI/L3_SO2` | Banda de columna vertical de SO₂ (mol/m²), remuestreada a 1.000 m |
-| Viento | ERA5 (Copernicus CDS) | Componentes u y v, 0,25°, resolución horaria, niveles de presión |
+| Viento | ERA5 (ARCO-ERA5 en Google Cloud; Copernicus CDS como respaldo) | Componentes u y v, 0,25°, resolución horaria, niveles de presión |
 
 ---
 

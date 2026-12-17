@@ -5,6 +5,13 @@ ERA5 (ECMWF): resolución espacial de 0,25° y resolución temporal horaria.
 Se pide un archivo NetCDF por fecha y hora de sobrepaso, y se guarda en caché
 local (data/) para no repetir descargas.
 
+Fuentes (ver ERA5_FUENTE en config/settings.py):
+- ARCO-ERA5 (Google Cloud, público): se lee directamente el punto pedido,
+  sin cola de espera.
+- Copernicus CDS (cdsapi): fuente original; los pedidos esperan en una cola
+  compartida que puede tardar horas.
+Ambas sirven el mismo reanálisis ERA5 y producen el mismo archivo NetCDF.
+
 El nivel de viento se selecciona según el método SO2FC (Carbajal et al.),
 a partir del azimut de la pluma detectado en la imagen.
 """
@@ -21,6 +28,7 @@ import time
 from config.settings import SO2FC_VENTANA_ALTURA_M  # noqa: F401
 from config.settings import (
     WIND_DIR, PRESSURE_TO_HEIGHT, ERA5_TIMEOUT_COLA_S,
+    ERA5_FUENTE, ARCO_ERA5_URL,
     DEFAULT_ALTITUDE_M
 )
 from database import get_session, DatosViento, Volcan
@@ -35,6 +43,18 @@ ERA5_PRESSURE_LEVELS = [
     '700', '650', '600', '550', '500', '450', '400', '350',
     '300', '250', '200'
 ]
+
+# Dataset ARCO-ERA5 abierto una sola vez por proceso (abrirlo tarda ~10 s)
+_arco_ds = None
+
+
+def _abrir_arco():
+    global _arco_ds
+    if _arco_ds is None:
+        _arco_ds = xr.open_zarr(
+            ARCO_ERA5_URL, chunks=None, storage_options={'token': 'anon'}
+        )[['u_component_of_wind', 'v_component_of_wind']]
+    return _arco_ds
 
 
 class ERA5Downloader:
@@ -100,6 +120,86 @@ class ERA5Downloader:
                 )
             time.sleep(intervalo_s)
 
+    def _descargar_arco(self, lat: float, lon: float, fecha: datetime,
+                        hora: str, destino: Path) -> None:
+        """Extrae u y v de ARCO-ERA5 y los guarda con el formato del NetCDF de CDS.
+
+        Se toma la misma caja que se pide a CDS (±0,5°, 5x5 puntos de 0,25°),
+        los mismos niveles de presión y los mismos nombres de variables y
+        coordenadas, para que el resto del cálculo no dependa de la fuente.
+        """
+        ds = _abrir_arco()
+        instante = np.datetime64(f"{fecha.strftime('%Y-%m-%d')}T{hora}")
+        disponible_hasta = ds.attrs.get('valid_time_stop_era5t') or ds.attrs.get('valid_time_stop')
+        if disponible_hasta and instante >= np.datetime64(disponible_hasta) + np.timedelta64(1, 'D'):
+            raise ValueError(f"ARCO-ERA5 tiene datos hasta {disponible_hasta}")
+
+        # Índices de la caja; la longitud de ARCO va de 0 a 360 y se recorre
+        # con módulo para cubrir volcanes cerca del meridiano 0.
+        lats = ds.latitude.values
+        lons = ds.longitude.values
+        i_lat = int(np.abs(lats - lat).argmin())
+        i_lon = int(np.abs(lons - (lon % 360)).argmin())
+        idx_lat = [i for i in range(i_lat - 2, i_lat + 3) if 0 <= i < len(lats)]
+        idx_lon = [i % len(lons) for i in range(i_lon - 2, i_lon + 3)]
+        niveles = [int(n) for n in ERA5_PRESSURE_LEVELS]
+
+        sub = (ds.sel(time=instante, level=niveles)
+                 .isel(latitude=idx_lat, longitude=idx_lon)
+                 .load())
+        if bool(sub['u_component_of_wind'].isnull().all()):
+            raise ValueError(f"ARCO-ERA5 no tiene datos para {instante}")
+
+        lon_180 = ((sub.longitude.values + 180) % 360) - 180
+        salida = xr.Dataset(
+            {
+                'u': (('pressure_level', 'latitude', 'longitude'),
+                      sub['u_component_of_wind'].values.astype('float32')),
+                'v': (('pressure_level', 'latitude', 'longitude'),
+                      sub['v_component_of_wind'].values.astype('float32')),
+            },
+            coords={
+                'pressure_level': np.array(niveles, dtype='float64'),
+                'latitude': sub.latitude.values,
+                'longitude': lon_180,
+                'valid_time': instante,
+            },
+            attrs={'source': f"ARCO-ERA5 ({ARCO_ERA5_URL})"},
+        )
+        tmp = destino.with_suffix('.nc.part')
+        salida.to_netcdf(tmp)
+        tmp.replace(destino)
+
+    def _descargar_cds(self, lat: float, lon: float, fecha: datetime,
+                       hora: str, destino: Path) -> None:
+        """Pide u y v a Copernicus CDS y guarda el NetCDF en destino."""
+        import cdsapi
+
+        margen = 0.5
+        area = [lat + margen, lon - margen, lat - margen, lon + margen]
+        # Limites de reintento: por defecto el cliente reintenta
+        # 500 veces cada 120 s (mas de 16 horas) ante un fallo de red,
+        # lo que bloquea el procesamiento en lote.
+        c = cdsapi.Client(timeout=120, retry_max=3, sleep_max=30,
+                          wait_until_complete=False)
+        pedido = c.retrieve('reanalysis-era5-pressure-levels', {
+            'product_type': 'reanalysis',
+            'variable': ['u_component_of_wind', 'v_component_of_wind'],
+            'pressure_level': ERA5_PRESSURE_LEVELS,
+            'year': str(fecha.year),
+            'month': f"{fecha.month:02d}",
+            'day': f"{fecha.day:02d}",
+            'time': hora,
+            'area': area,
+            'format': 'netcdf'
+        })
+        self._esperar_pedido(pedido, ERA5_TIMEOUT_COLA_S)
+        # Se descarga a un temporal y se renombra al final, para no
+        # dejar en caché un archivo a medio escribir.
+        tmp = destino.with_suffix('.nc.part')
+        pedido.download(str(tmp))
+        tmp.replace(destino)
+
     def _hora_mas_cercana(self, fecha: datetime) -> str:
         hora = fecha.hour
         if fecha.minute >= 30:
@@ -112,40 +212,28 @@ class ERA5Downloader:
     ) -> Optional[Dict]:
         """Descarga datos de viento de ERA5 para una ubicación y fecha."""
         try:
-            import cdsapi
-            
             hora = self._hora_mas_cercana(fecha)
             logger.info(f"Descargando vientos ERA5 para {fecha.strftime('%Y-%m-%d')} {hora}")
             
-            margen = 0.5
-            area = [lat + margen, lon - margen, lat - margen, lon + margen]
-            
-            fname = self.wind_dir / f"era5_{fecha.strftime('%Y%m%d')}_{hora.replace(':','')}.nc"
+            # La caché incluye la ubicación: el archivo cubre solo ±0,5°
+            # alrededor del volcán, y sin ella dos volcanes con imágenes de la
+            # misma fecha y hora compartirían (mal) el mismo viento.
+            fname = self.wind_dir / (
+                f"era5_{lat:.2f}_{lon:.2f}_{fecha.strftime('%Y%m%d')}_{hora.replace(':','')}.nc"
+            )
             
             if not fname.exists():
-                # Limites de reintento: por defecto el cliente reintenta
-                # 500 veces cada 120 s (mas de 16 horas) ante un fallo de red,
-                # lo que bloquea el procesamiento en lote.
-                c = cdsapi.Client(timeout=120, retry_max=3, sleep_max=30,
-                                  wait_until_complete=False)
-                pedido = c.retrieve('reanalysis-era5-pressure-levels', {
-                    'product_type': 'reanalysis',
-                    'variable': ['u_component_of_wind', 'v_component_of_wind'],
-                    'pressure_level': ERA5_PRESSURE_LEVELS,
-                    'year': str(fecha.year),
-                    'month': f"{fecha.month:02d}",
-                    'day': f"{fecha.day:02d}",
-                    'time': hora,
-                    'area': area,
-                    'format': 'netcdf'
-                })
-                self._esperar_pedido(pedido, ERA5_TIMEOUT_COLA_S)
-                # Se descarga a un temporal y se renombra al final, para no
-                # dejar en caché un archivo a medio escribir.
-                tmp = fname.with_suffix('.nc.part')
-                pedido.download(str(tmp))
-                tmp.replace(fname)
-                logger.info(f"Archivo ERA5 descargado: {fname}")
+                descargado = False
+                if ERA5_FUENTE == 'arco':
+                    try:
+                        self._descargar_arco(lat, lon, fecha, hora, fname)
+                        descargado = True
+                        logger.info(f"Viento ERA5 obtenido de ARCO-ERA5: {fname}")
+                    except Exception as e:
+                        logger.warning(f"ARCO-ERA5 no disponible ({e}); se usa Copernicus CDS")
+                if not descargado:
+                    self._descargar_cds(lat, lon, fecha, hora, fname)
+                    logger.info(f"Archivo ERA5 descargado de CDS: {fname}")
             else:
                 logger.info(f"Usando cache ERA5: {fname}")
             
