@@ -99,6 +99,12 @@ SO2FC_MAX_PORCENTAJE_SIN_DATO = 40
 # que se seleccionen niveles de la corriente en chorro.
 SO2FC_VENTANA_ALTURA_M = 5000
 
+# Tiempo máximo (segundos) que se espera un pedido en la cola de ERA5 (CDS).
+# Si se supera, el pedido se cancela, la imagen queda pendiente (error) y el
+# lote sigue con la siguiente. Sin este tope, una cola lenta de Copernicus
+# bloquea el procesamiento en lote indefinidamente.
+ERA5_TIMEOUT_COLA_S = int(os.getenv("ERA5_TIMEOUT_COLA_S", 900))  # 15 min
+
 # Radio máximo de búsqueda (AOI - Area of Interest)
 # Similar al clip(AOI) de Google Earth Engine
 # Debe cubrir al menos 3h de viaje con vientos fuertes (~30 m/s = 324 km)

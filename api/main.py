@@ -1165,7 +1165,13 @@ def procesar_lote_geotiff(
         return {"mensaje": "No hay imágenes GeoTIFF pendientes", "n_imagenes": 0}
     
     imagen_ids = [img.id for img in imagenes]
-    
+
+    # Un solo lote a la vez: dos lotes en paralelo duplican los pedidos a
+    # ERA5 y pisan el contador de progreso compartido.
+    if _progreso_lote['estado'] == 'procesando':
+        raise HTTPException(status_code=409,
+                            detail="Ya hay un procesamiento en lote en curso; espere a que termine")
+
     # Resetear progreso
     _progreso_lote['estado'] = 'procesando'
     _progreso_lote['total'] = len(imagen_ids)

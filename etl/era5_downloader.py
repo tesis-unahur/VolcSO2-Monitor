@@ -16,10 +16,11 @@ from typing import Optional, Dict, List, Tuple
 import logging
 import math
 import os
+import time
 
 from config.settings import SO2FC_VENTANA_ALTURA_M  # noqa: F401
 from config.settings import (
-    WIND_DIR, PRESSURE_TO_HEIGHT,
+    WIND_DIR, PRESSURE_TO_HEIGHT, ERA5_TIMEOUT_COLA_S,
     DEFAULT_ALTITUDE_M
 )
 from database import get_session, DatosViento, Volcan
@@ -75,6 +76,30 @@ class ERA5Downloader:
         tope = altura_volcan + SO2FC_VENTANA_ALTURA_M
         return [h for h in ALTURAS_DISPONIBLES if altura_volcan < h <= tope]
     
+    def _esperar_pedido(self, pedido, timeout_s: int, intervalo_s: int = 10) -> None:
+        """Espera a que el pedido ERA5 esté listo, con un tope de tiempo.
+
+        Si se supera timeout_s se cancela el pedido en CDS (para no dejarlo
+        ocupando la cola) y se lanza TimeoutError.
+        """
+        inicio = time.monotonic()
+        estado_previo = None
+        while not pedido.results_ready:  # lanza excepción si CDS lo rechaza
+            estado = pedido.status
+            if estado != estado_previo:
+                logger.info(f"Pedido ERA5 en estado '{estado}'")
+                estado_previo = estado
+            if time.monotonic() - inicio > timeout_s:
+                try:
+                    pedido.delete()
+                except Exception as e:
+                    logger.warning(f"No se pudo cancelar el pedido ERA5: {e}")
+                raise TimeoutError(
+                    f"ERA5 no respondió en {timeout_s // 60} min (pedido en estado "
+                    f"'{estado}'); la imagen queda pendiente para reintentar"
+                )
+            time.sleep(intervalo_s)
+
     def _hora_mas_cercana(self, fecha: datetime) -> str:
         hora = fecha.hour
         if fecha.minute >= 30:
@@ -101,8 +126,9 @@ class ERA5Downloader:
                 # Limites de reintento: por defecto el cliente reintenta
                 # 500 veces cada 120 s (mas de 16 horas) ante un fallo de red,
                 # lo que bloquea el procesamiento en lote.
-                c = cdsapi.Client(timeout=120, retry_max=3, sleep_max=30)
-                c.retrieve('reanalysis-era5-pressure-levels', {
+                c = cdsapi.Client(timeout=120, retry_max=3, sleep_max=30,
+                                  wait_until_complete=False)
+                pedido = c.retrieve('reanalysis-era5-pressure-levels', {
                     'product_type': 'reanalysis',
                     'variable': ['u_component_of_wind', 'v_component_of_wind'],
                     'pressure_level': ERA5_PRESSURE_LEVELS,
@@ -112,7 +138,13 @@ class ERA5Downloader:
                     'time': hora,
                     'area': area,
                     'format': 'netcdf'
-                }, str(fname))
+                })
+                self._esperar_pedido(pedido, ERA5_TIMEOUT_COLA_S)
+                # Se descarga a un temporal y se renombra al final, para no
+                # dejar en caché un archivo a medio escribir.
+                tmp = fname.with_suffix('.nc.part')
+                pedido.download(str(tmp))
+                tmp.replace(fname)
                 logger.info(f"Archivo ERA5 descargado: {fname}")
             else:
                 logger.info(f"Usando cache ERA5: {fname}")
@@ -163,6 +195,9 @@ class ERA5Downloader:
                 'altura_volcan': altura_volcan,
                 'vientos_por_altura': datos_viento
             }
+        except TimeoutError as e:
+            logger.error(str(e))
+            raise RuntimeError(str(e)) from e
         except Exception as e:
             logger.error(f"Error descargando vientos ERA5: {e}")
             import traceback
